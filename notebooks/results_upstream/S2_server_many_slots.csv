@@ -1,0 +1,11 @@
+np,variant,ok,error,kv_cpu_mib,idle_RssAnon,after_RssAnon,idle_VmSize
+16,baseline,False,"llama-server가 종료됨:
+0.00.094.489 I load_tensors:   CPU_Mapped model buffer size =     0.01 MiB
+0.00.094.490 I load_tensors:   CPU_REPACK model buffer size =   762.55 MiB
+0.00.182.557 I cmn  common_init",,,,
+16,vattn,True,,4096.0,865.234375,979.68359375,6162.8203125
+32,baseline,False,"llama-server가 종료됨:
+0.00.106.987 I load_tensors:   CPU_Mapped model buffer size =     0.01 MiB
+0.00.106.988 I load_tensors:   CPU_REPACK model buffer size =   762.55 MiB
+0.00.198.028 I cmn  common_init",,,,
+32,vattn,True,,8192.0,874.15625,1099.046875,10402.3671875

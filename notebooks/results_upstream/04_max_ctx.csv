@@ -1,0 +1,3 @@
+variant,max_ctx,note
+baseline,15360,
+vattn,131072,사다리 끝(131072)까지 성공
