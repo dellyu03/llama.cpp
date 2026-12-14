@@ -1,0 +1,7 @@
+ctx,prompt,identical,len_baseline,len_vattn
+4096,0,True,617,617
+4096,1,True,550,550
+4096,2,True,667,667
+32768,0,True,617,617
+32768,1,True,550,550
+32768,2,True,667,667
