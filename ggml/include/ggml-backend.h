@@ -473,6 +473,10 @@ extern "C" {
     GGML_API ggml_backend_buffer_t      ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size);
     GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void);
 
+    // CPU buffer type with pages allocated on first write and released on clear(0)
+    // returns ggml_backend_cpu_buffer_type() on systems other than Linux
+    GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void);
+
 #ifdef  __cplusplus
 }
 #endif

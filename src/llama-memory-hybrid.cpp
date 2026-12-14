@@ -26,6 +26,7 @@ llama_memory_hybrid::llama_memory_hybrid(
                  uint32_t   n_seq_max,
                  uint32_t   n_rs_seq,
                      bool   offload,
+                     bool   lazy_alloc,
                      bool   unified,
                             /* layer filters */
     const layer_filter_cb & filter_attn,
@@ -39,6 +40,7 @@ llama_memory_hybrid::llama_memory_hybrid(
         type_v,
         v_trans,
         offload,
+        lazy_alloc,
         unified,
         kv_size,
         n_seq_max,

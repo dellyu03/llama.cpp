@@ -608,6 +608,41 @@ static bool test_mock() {
         test_mock_grouping();
 }
 
+// clear(0) must make the data read as zero, other values must fill the buffer
+static bool test_cpu_lazy_clear() {
+    ggml_backend_buffer_type_t buft = ggml_backend_cpu_lazy_buffer_type();
+
+    ggml_init_params params = { 4 * ggml_tensor_overhead(), nullptr, true };
+    ggml_context_ptr ctx(ggml_init(params));
+
+    std::vector<ggml_tensor *> tensors;
+    ggml_backend_buffer_ptr buf = alloc_tensors(ctx.get(), buft, { 3000, 70000 }, tensors);
+    if (!buf) {
+        return false;
+    }
+
+    for (uint8_t value : { (uint8_t) 0, (uint8_t) 0x7f }) {
+        for (ggml_tensor * t : tensors) {
+            std::vector<float> data(ggml_nelements(t), 1.0f);
+            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+        }
+
+        ggml_backend_buffer_clear(buf.get(), value);
+
+        for (ggml_tensor * t : tensors) {
+            std::vector<uint8_t> data(ggml_nbytes(t));
+            ggml_backend_tensor_get(t, data.data(), 0, data.size());
+            for (uint8_t v : data) {
+                if (v != value) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 int main() {
     ggml_backend_load_all();
 
@@ -629,10 +664,13 @@ int main() {
 
     printf("%zu/%zu backends passed\n", n_ok, n_devs);
 
+    const bool lazy_ok = test_buft(ggml_backend_cpu_lazy_buffer_type()) && test_cpu_lazy_clear();
+    printf("%s %s\n", ggml_backend_buft_name(ggml_backend_cpu_lazy_buffer_type()), lazy_ok ? "PASSED" : "FAILED");
+
     // run the unified test set and the dispatch tests on the mock buffer type
     mock_config_reset(true, true, true, true);
     const bool mock_ok = test_buft(mock_buft()) && test_mock();
     printf("MOCK %s\n", mock_ok ? "PASSED" : "FAILED");
 
-    return n_ok == n_devs && mock_ok ? 0 : 1;
+    return n_ok == n_devs && lazy_ok && mock_ok ? 0 : 1;
 }

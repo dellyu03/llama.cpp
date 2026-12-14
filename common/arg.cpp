@@ -1700,6 +1700,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_KV_UNIFIED").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_BATCHED, LLAMA_EXAMPLE_BENCH, LLAMA_EXAMPLE_PARALLEL, LLAMA_EXAMPLE_SPECULATIVE}));
     add_opt(common_arg(
+        {"--kv-lazy-alloc"},
+        {"--no-kv-lazy-alloc"},
+        string_format("reserve the host KV cache and allocate its memory on first use, so RAM use follows the used context instead of -c (Linux only) (default: %s)", params.kv_lazy_alloc ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.kv_lazy_alloc = value;
+        }
+    ).set_env("LLAMA_ARG_KV_LAZY_ALLOC"));
+    add_opt(common_arg(
         {"--cache-idle-slots"},
         {"--no-cache-idle-slots"},
         "save idle slots to the prompt cache on new task, and clear them when using unified KV (default: enabled, requires cache-ram)",

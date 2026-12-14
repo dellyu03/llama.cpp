@@ -19,6 +19,7 @@ public:
                     ggml_type   type_v,
                          bool   v_trans,
                          bool   offload,
+                         bool   lazy_alloc,
                          bool   swa_full,
                          bool   unified,
                      uint32_t   kv_size,

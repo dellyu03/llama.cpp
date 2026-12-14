@@ -28,6 +28,10 @@
 #include <sys/sysctl.h>
 #endif
 
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
+
 
 // backend buffer type
 
@@ -2984,3 +2988,80 @@ ggml_backend_buffer_t ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size) 
     GGML_ASSERT((uintptr_t)ptr % TENSOR_ALIGNMENT == 0 && "buffer pointer must be aligned");
     return ggml_backend_buffer_init(ggml_backend_cpu_buffer_from_ptr_type(), ggml_backend_cpu_buffer_from_ptr_i, ptr, size);
 }
+
+// CPU lazy buffer type: reserve address space, the OS allocates the pages on first write
+
+#ifdef __linux__
+
+static void ggml_backend_cpu_lazy_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+    GGML_ASSERT(buffer);
+    munmap(buffer->context, buffer->size);
+}
+
+static void ggml_backend_cpu_lazy_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
+    GGML_ASSERT(buffer);
+    // private anonymous pages read as zero after MADV_DONTNEED, and their memory is returned to the OS
+    if (value != 0 || madvise(buffer->context, buffer->size, MADV_DONTNEED) != 0) {
+        memset(buffer->context, value, buffer->size);
+    }
+}
+
+static const struct ggml_backend_buffer_i ggml_backend_cpu_lazy_buffer_i = {
+    /* .free_buffer     = */ ggml_backend_cpu_lazy_buffer_free_buffer,
+    /* .get_base        = */ ggml_backend_cpu_buffer_get_base,
+    /* .init_tensor     = */ NULL, // no initialization required
+    /* .memset_tensor   = */ ggml_backend_cpu_buffer_memset_tensor,
+    /* .set_tensor      = */ ggml_backend_cpu_buffer_set_tensor,
+    /* .get_tensor      = */ ggml_backend_cpu_buffer_get_tensor,
+    /* .set_tensor_2d   = */ NULL,
+    /* .get_tensor_2d   = */ NULL,
+    /* .cpy_tensor      = */ ggml_backend_cpu_buffer_cpy_tensor,
+    /* .clear           = */ ggml_backend_cpu_lazy_buffer_clear,
+    /* .reset           = */ NULL,
+    /* .set_tensor_n    = */ NULL,
+    /* .get_tensor_n    = */ NULL,
+    /* .cpy_tensor_n    = */ NULL,
+};
+
+static const char * ggml_backend_cpu_lazy_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
+    return "CPU_Lazy";
+
+    GGML_UNUSED(buft);
+}
+
+static ggml_backend_buffer_t ggml_backend_cpu_lazy_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
+    void * data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (data == MAP_FAILED) {
+        GGML_LOG_ERROR("%s: failed to reserve buffer of size %zu\n", __func__, size);
+        return NULL;
+    }
+
+    return ggml_backend_buffer_init(buft, ggml_backend_cpu_lazy_buffer_i, data, size);
+}
+
+ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void) {
+    static struct ggml_backend_buffer_type ggml_backend_cpu_lazy_buffer_type = {
+        /* .iface   = */ {
+            /* .get_name            = */ ggml_backend_cpu_lazy_buffer_type_get_name,
+            /* .alloc_buffer        = */ ggml_backend_cpu_lazy_buffer_type_alloc_buffer,
+            /* .alloc_buffer_n      = */ NULL,
+            /* .get_alignment       = */ ggml_backend_cpu_buffer_type_get_alignment,
+            /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
+            /* .get_alloc_size      = */ NULL, // defaults to ggml_nbytes
+            /* .get_alloc_size_n    = */ NULL,
+            /* .is_host             = */ ggml_backend_cpu_buffer_type_is_host,
+        },
+        /* .device  = */ NULL,
+        /* .context = */ NULL,
+    };
+
+    return &ggml_backend_cpu_lazy_buffer_type;
+}
+
+#else
+
+ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void) {
+    return ggml_backend_cpu_buffer_type();
+}
+
+#endif

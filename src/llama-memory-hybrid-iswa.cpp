@@ -26,6 +26,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
                  uint32_t   n_seq_max,
                  uint32_t   n_rs_seq,
                      bool   offload,
+                     bool   lazy_alloc,
                      bool   unified,
                             /* layer filters */
     const layer_filter_cb & filter_attn,
@@ -38,6 +39,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
         type_v,
         v_trans,
         offload,
+        lazy_alloc,
         swa_full,
         unified,
         kv_size,
