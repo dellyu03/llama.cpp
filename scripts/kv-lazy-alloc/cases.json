@@ -1,0 +1,33 @@
+[
+    {
+        "id": "english",
+        "prompt": "Explain how a computer works in simple words.",
+        "fa": [
+            "on",
+            "off"
+        ]
+    },
+    {
+        "id": "korean",
+        "prompt": "봄비가 그친 뒤 학교 운동장의 풍경을 두 문장으로 묘사해 줘.",
+        "fa": [
+            "on"
+        ]
+    },
+    {
+        "id": "code",
+        "prompt": "Complete this Python function.\n\ndef escape(text):\n    # Replace <, > and & with HTML entities.\n    return ",
+        "fa": [
+            "on"
+        ]
+    },
+    {
+        "id": "long",
+        "prompt": "The green notebook is on the second shelf. ",
+        "repeat": 128,
+        "suffix": "What color is the notebook?",
+        "fa": [
+            "on"
+        ]
+    }
+]
