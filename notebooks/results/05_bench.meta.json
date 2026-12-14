@@ -1,0 +1,9 @@
+{
+  "saved_at": "2026-12-13 01:27:41",
+  "model": "/home/yuseunghwan.guest/vattention-contribute/notebooks/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+  "threads": 4,
+  "seed": 42,
+  "depths": "0,4096",
+  "reps": 5,
+  "note": "구현 후 재측정: 노트북 1차 측정 표준편차가 커서 baseline/vattn 교대로 3라운드"
+}
