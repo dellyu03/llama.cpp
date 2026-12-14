@@ -1,0 +1,23 @@
+[project]
+name = "vattn-lab"
+version = "0.1.0"
+description = "llama.cpp CPU KV 캐시 요구 페이징(vAttention) 버퍼 실험 노트북"
+authors = [{ name = "dellyu03" }]
+readme = "README.md"
+requires-python = ">=3.10,<3.15"
+dependencies = [
+    "jupyterlab (>=4.2,<5)",
+    "ipykernel (>=6.29,<8)",
+    "numpy (>=1.26,<3)",
+    "pandas (>=2.2,<3)",
+    "matplotlib (>=3.8,<4)",
+    "requests (>=2.32,<3)",
+    "huggingface-hub (>=0.24,<1)",
+]
+
+[tool.poetry]
+packages = [{ include = "vattn_lab" }]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
