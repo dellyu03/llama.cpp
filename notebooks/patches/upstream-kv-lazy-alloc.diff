@@ -1,0 +1,849 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 81de73cd0..804806a5b 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -1699,6 +1699,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.kv_unified = value;
+         }
+     ).set_env("LLAMA_ARG_KV_UNIFIED").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_BATCHED, LLAMA_EXAMPLE_BENCH, LLAMA_EXAMPLE_PARALLEL, LLAMA_EXAMPLE_SPECULATIVE}));
++    add_opt(common_arg(
++        {"--kv-lazy-alloc"},
++        {"--no-kv-lazy-alloc"},
++        string_format("reserve the host KV cache and allocate its memory on first use, so RAM use follows the used context instead of -c (Linux only) (default: %s)", params.kv_lazy_alloc ? "enabled" : "disabled"),
++        [](common_params & params, bool value) {
++            params.kv_lazy_alloc = value;
++        }
++    ).set_env("LLAMA_ARG_KV_LAZY_ALLOC"));
+     add_opt(common_arg(
+         {"--cache-idle-slots"},
+         {"--no-cache-idle-slots"},
+diff --git a/common/common.cpp b/common/common.cpp
+index 657dcdbf5..490de4445 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1767,6 +1767,7 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+     cparams.op_offload        = !params.no_op_offload;
+     cparams.swa_full          = params.swa_full;
+     cparams.kv_unified        = params.kv_unified;
++    cparams.kv_lazy_alloc     = params.kv_lazy_alloc;
+ 
+     cparams.type_k = params.cache_type_k;
+     cparams.type_v = params.cache_type_v;
+diff --git a/common/common.h b/common/common.h
+index cc6eef833..bcb951e3b 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -592,6 +592,7 @@ struct common_params {
+     bool ctx_shift         = false; // context shift on infinite text generation
+     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+     bool kv_unified        = false; // enable unified KV cache
++    bool kv_lazy_alloc     = false; // allocate the host KV cache memory on first use
+ 
+     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
+     bool verbose_prompt    = false; // print prompt tokens before generation
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index afb86338a..81c2d82d0 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -473,6 +473,10 @@ extern "C" {
+     GGML_API ggml_backend_buffer_t      ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size);
+     GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void);
+ 
++    // CPU buffer type with pages allocated on first write and released on clear(0)
++    // returns ggml_backend_cpu_buffer_type() on systems other than Linux
++    GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void);
++
+ #ifdef  __cplusplus
+ }
+ #endif
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 961990f85..138d88711 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -28,6 +28,10 @@
+ #include <sys/sysctl.h>
+ #endif
+ 
++#ifdef __linux__
++#include <sys/mman.h>
++#endif
++
+ 
+ // backend buffer type
+ 
+@@ -2984,3 +2988,80 @@ ggml_backend_buffer_t ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size)
+     GGML_ASSERT((uintptr_t)ptr % TENSOR_ALIGNMENT == 0 && "buffer pointer must be aligned");
+     return ggml_backend_buffer_init(ggml_backend_cpu_buffer_from_ptr_type(), ggml_backend_cpu_buffer_from_ptr_i, ptr, size);
+ }
++
++// CPU lazy buffer type: reserve address space, the OS allocates the pages on first write
++
++#ifdef __linux__
++
++static void ggml_backend_cpu_lazy_buffer_free_buffer(ggml_backend_buffer_t buffer) {
++    GGML_ASSERT(buffer);
++    munmap(buffer->context, buffer->size);
++}
++
++static void ggml_backend_cpu_lazy_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
++    GGML_ASSERT(buffer);
++    // private anonymous pages read as zero after MADV_DONTNEED, and their memory is returned to the OS
++    if (value != 0 || madvise(buffer->context, buffer->size, MADV_DONTNEED) != 0) {
++        memset(buffer->context, value, buffer->size);
++    }
++}
++
++static const struct ggml_backend_buffer_i ggml_backend_cpu_lazy_buffer_i = {
++    /* .free_buffer     = */ ggml_backend_cpu_lazy_buffer_free_buffer,
++    /* .get_base        = */ ggml_backend_cpu_buffer_get_base,
++    /* .init_tensor     = */ NULL, // no initialization required
++    /* .memset_tensor   = */ ggml_backend_cpu_buffer_memset_tensor,
++    /* .set_tensor      = */ ggml_backend_cpu_buffer_set_tensor,
++    /* .get_tensor      = */ ggml_backend_cpu_buffer_get_tensor,
++    /* .set_tensor_2d   = */ NULL,
++    /* .get_tensor_2d   = */ NULL,
++    /* .cpy_tensor      = */ ggml_backend_cpu_buffer_cpy_tensor,
++    /* .clear           = */ ggml_backend_cpu_lazy_buffer_clear,
++    /* .reset           = */ NULL,
++    /* .set_tensor_n    = */ NULL,
++    /* .get_tensor_n    = */ NULL,
++    /* .cpy_tensor_n    = */ NULL,
++};
++
++static const char * ggml_backend_cpu_lazy_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
++    return "CPU_Lazy";
++
++    GGML_UNUSED(buft);
++}
++
++static ggml_backend_buffer_t ggml_backend_cpu_lazy_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
++    void * data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++    if (data == MAP_FAILED) {
++        GGML_LOG_ERROR("%s: failed to reserve buffer of size %zu\n", __func__, size);
++        return NULL;
++    }
++
++    return ggml_backend_buffer_init(buft, ggml_backend_cpu_lazy_buffer_i, data, size);
++}
++
++ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void) {
++    static struct ggml_backend_buffer_type ggml_backend_cpu_lazy_buffer_type = {
++        /* .iface   = */ {
++            /* .get_name            = */ ggml_backend_cpu_lazy_buffer_type_get_name,
++            /* .alloc_buffer        = */ ggml_backend_cpu_lazy_buffer_type_alloc_buffer,
++            /* .alloc_buffer_n      = */ NULL,
++            /* .get_alignment       = */ ggml_backend_cpu_buffer_type_get_alignment,
++            /* .get_max_size        = */ NULL, // defaults to SIZE_MAX
++            /* .get_alloc_size      = */ NULL, // defaults to ggml_nbytes
++            /* .get_alloc_size_n    = */ NULL,
++            /* .is_host             = */ ggml_backend_cpu_buffer_type_is_host,
++        },
++        /* .device  = */ NULL,
++        /* .context = */ NULL,
++    };
++
++    return &ggml_backend_cpu_lazy_buffer_type;
++}
++
++#else
++
++ggml_backend_buffer_type_t ggml_backend_cpu_lazy_buffer_type(void) {
++    return ggml_backend_cpu_buffer_type();
++}
++
++#endif
+diff --git a/include/llama.h b/include/llama.h
+index 428f51f8d..9e9e85412 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -417,6 +417,7 @@ extern "C" {
+         bool kv_unified;  // use a unified buffer across the input sequences when computing the attention
+                           // try to disable when n_seq_max > 1 for improved performance when the sequences do not share a large prefix
+                           // ref: https://github.com/ggml-org/llama.cpp/pull/14363
++        bool kv_lazy_alloc; // reserve the host KV cache and allocate its memory on first use (Linux only)
+ 
+         // [EXPERIMENTAL]
+         // backend sampler chain configuration (make sure the caller keeps the sampler chains alive)
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 394e39d85..44cd27032 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -393,6 +393,13 @@ llama_context::llama_context(
+ 
+     cparams.op_offload     = params.op_offload;
+     cparams.kv_unified     = params.kv_unified;
++    cparams.kv_lazy_alloc  = params.kv_lazy_alloc;
++
++    if (cparams.kv_lazy_alloc && ggml_backend_cpu_lazy_buffer_type() == ggml_backend_cpu_buffer_type()) {
++        LLAMA_LOG_WARN("%s: kv_lazy_alloc is not supported on this platform, ignoring\n", __func__);
++        cparams.kv_lazy_alloc = false;
++    }
++
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+ 
+@@ -449,6 +456,7 @@ llama_context::llama_context(
+     LLAMA_LOG_INFO("%s: causal_attn           = %d\n",   __func__, cparams.causal_attn);
+     LLAMA_LOG_INFO("%s: flash_attn            = %s\n",   __func__, llama_flash_attn_type_name(params.flash_attn_type));
+     LLAMA_LOG_INFO("%s: kv_unified            = %s\n",   __func__, cparams.kv_unified ? "true" : "false");
++    LLAMA_LOG_INFO("%s: kv_lazy_alloc         = %s\n",   __func__, cparams.kv_lazy_alloc ? "true" : "false");
+     LLAMA_LOG_INFO("%s: freq_base             = %.1f\n", __func__, cparams.rope_freq_base);
+     LLAMA_LOG_INFO("%s: freq_scale            = %g\n",   __func__, cparams.rope_freq_scale);
+     LLAMA_LOG_INFO("%s: n_rs_seq              = %u\n",   __func__, cparams.n_rs_seq);
+@@ -4464,6 +4472,7 @@ llama_context_params llama_context_default_params() {
+         /*.op_offload                  =*/ true,
+         /*.swa_full                    =*/ true,
+         /*.kv_unified                  =*/ false,
++        /*.kv_lazy_alloc               =*/ false,
+         /*.sampler                     =*/ nullptr,
+         /*.n_sampler                   =*/ 0,
+         /*.ctx_other                   =*/ nullptr,
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 7ac1513ef..d54d507d8 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -56,6 +56,7 @@ struct llama_cparams {
+     bool warmup;             // TODO: remove [TAG_LLAMA_GRAPH_NO_WARMUP]
+     bool op_offload;
+     bool kv_unified;
++    bool kv_lazy_alloc;
+     bool pipeline_parallel;
+     bool training;           // set by llama_opt_init()
+ 
+diff --git a/src/llama-kv-cache-dsa-iswa.cpp b/src/llama-kv-cache-dsa-iswa.cpp
+index 3d91228f3..091419454 100644
+--- a/src/llama-kv-cache-dsa-iswa.cpp
++++ b/src/llama-kv-cache-dsa-iswa.cpp
+@@ -18,6 +18,7 @@ llama_kv_cache_dsa_iswa::llama_kv_cache_dsa_iswa(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   swa_full,
+                      bool   unified,
+                  uint32_t   kv_size,
+@@ -64,14 +65,14 @@ llama_kv_cache_dsa_iswa::llama_kv_cache_dsa_iswa(
+ 
+     kv_dsa = std::make_unique<llama_kv_cache_dsa>(
+             model, no_alloc, type_k, type_v,
+-            v_trans, offload, unified, size_dsa, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, size_dsa, n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, filter_dsa, filter_lid, reuse);
+ 
+     LLAMA_LOG_INFO("%s: creating SWA KV cache, size = %u cells\n", __func__, size_swa);
+ 
+     kv_swa = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+-            v_trans, offload, unified, size_swa, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, size_swa, n_seq_max,
+             hparams.n_swa, hparams.swa_type, nullptr, filter_swa, reuse, nullptr);
+ }
+ 
+diff --git a/src/llama-kv-cache-dsa-iswa.h b/src/llama-kv-cache-dsa-iswa.h
+index 73fbaa7df..5c535e6dd 100644
+--- a/src/llama-kv-cache-dsa-iswa.h
++++ b/src/llama-kv-cache-dsa-iswa.h
+@@ -19,6 +19,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   swa_full,
+                          bool   unified,
+                      uint32_t   kv_size,
+diff --git a/src/llama-kv-cache-dsa.cpp b/src/llama-kv-cache-dsa.cpp
+index 1221f7f2b..22edd3272 100644
+--- a/src/llama-kv-cache-dsa.cpp
++++ b/src/llama-kv-cache-dsa.cpp
+@@ -19,6 +19,7 @@ llama_kv_cache_dsa::llama_kv_cache_dsa(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                  uint32_t   kv_size,
+                  uint32_t   n_seq_max,
+@@ -33,7 +34,7 @@ llama_kv_cache_dsa::llama_kv_cache_dsa(
+ 
+     kv_mla = std::make_unique<llama_kv_cache>(
+             model, no_alloc, model.hparams, type_k, type_v,
+-            v_trans, offload, unified, kv_size, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, kv_size, n_seq_max,
+             n_swa, swa_type, nullptr, filter_mla, reuse, nullptr);
+ 
+     // we use llama_kv_cache for caching indexer keys
+@@ -52,7 +53,7 @@ llama_kv_cache_dsa::llama_kv_cache_dsa(
+ 
+     kv_lid = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_lid, type_k, type_v,
+-            v_trans, offload, unified, kv_size, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, kv_size, n_seq_max,
+             n_swa, swa_type, nullptr, filter_lid, nullptr, nullptr, "", true);
+ }
+ 
+diff --git a/src/llama-kv-cache-dsa.h b/src/llama-kv-cache-dsa.h
+index 13a59047c..55cd70950 100644
+--- a/src/llama-kv-cache-dsa.h
++++ b/src/llama-kv-cache-dsa.h
+@@ -21,6 +21,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   unified,
+                      uint32_t   kv_size,
+                      uint32_t   n_seq_max,
+diff --git a/src/llama-kv-cache-dsv4.cpp b/src/llama-kv-cache-dsv4.cpp
+index ef1be94a2..8f86fb7ac 100644
+--- a/src/llama-kv-cache-dsv4.cpp
++++ b/src/llama-kv-cache-dsv4.cpp
+@@ -1229,6 +1229,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   swa_full,
+                      bool   unified,
+                  uint32_t   kv_size,
+@@ -1270,7 +1271,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
+ 
+     kv_raw = std::make_unique<llama_kv_cache_iswa>(
+             model, no_alloc, hparams_raw, type_k, type_v,
+-            v_trans, offload, swa_full, unified_raw, kv_size, n_seq_max, n_ubatch,
++            v_trans, offload, lazy_alloc, swa_full, unified_raw, kv_size, n_seq_max, n_ubatch,
+             nullptr, filter_raw, reuse, nullptr);
+ 
+     // V4.1: CSA slot = ratio 2, HCA slot = ratio 1, no overlap and no indexer compressor; the index K is stored
+@@ -1374,7 +1375,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
+ 
+     kv_csa = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_csa, type_k, type_v,
+-            v_trans, offload, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
++            v_trans, offload, lazy_alloc, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, nullptr, filter_csa, nullptr, nullptr);
+ 
+     LLAMA_LOG_INFO("%s: creating DSV4 HCA compressed KV cache, size = %u cells\n",
+@@ -1382,7 +1383,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
+ 
+     kv_hca = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_hca, type_k, type_v,
+-            v_trans, offload, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_hca), 256u), n_seq_max,
++            v_trans, offload, lazy_alloc, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_hca), 256u), n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, nullptr, filter_hca, nullptr, nullptr);
+ 
+     LLAMA_LOG_INFO("%s: creating DSV4 lightning-indexer KV cache, size = %u cells\n",
+@@ -1390,7 +1391,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
+ 
+     kv_lid = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_lid, type_k, type_v,
+-            v_trans, offload, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
++            v_trans, offload, lazy_alloc, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, nullptr, filter_lid, nullptr, nullptr);
+ 
+     LLAMA_LOG_INFO("%s: creating DSV4 CSA compressor state\n", __func__);
+diff --git a/src/llama-kv-cache-dsv4.h b/src/llama-kv-cache-dsv4.h
+index 50cb11b62..717a3c162 100644
+--- a/src/llama-kv-cache-dsv4.h
++++ b/src/llama-kv-cache-dsv4.h
+@@ -96,6 +96,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   swa_full,
+                          bool   unified,
+                      uint32_t   kv_size,
+diff --git a/src/llama-kv-cache-iswa.cpp b/src/llama-kv-cache-iswa.cpp
+index 8ce8e0165..27429ebdf 100644
+--- a/src/llama-kv-cache-iswa.cpp
++++ b/src/llama-kv-cache-iswa.cpp
+@@ -18,6 +18,7 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   swa_full,
+                      bool   unified,
+                  uint32_t   kv_size,
+@@ -27,7 +28,7 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+     const layer_filter_cb & filter,
+     const  layer_reuse_cb & reuse,
+     const  layer_share_cb & share) :
+-    llama_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, swa_full, unified,
++    llama_kv_cache_iswa(model, no_alloc, model.hparams, type_k, type_v, v_trans, offload, lazy_alloc, swa_full, unified,
+             kv_size, n_seq_max, n_ubatch, mem_other, filter, reuse, share) {
+ }
+ 
+@@ -39,6 +40,7 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   swa_full,
+                      bool   unified,
+                  uint32_t   kv_size,
+@@ -94,14 +96,14 @@ llama_kv_cache_iswa::llama_kv_cache_iswa(
+ 
+     kv_base = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+-            v_trans, offload, unified, size_base, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, size_base, n_seq_max,
+             0, LLAMA_SWA_TYPE_NONE, mem_other_base, filter_base, reuse, share);
+ 
+     LLAMA_LOG_INFO("%s: creating     SWA KV cache, size = %u cells\n", __func__, size_swa);
+ 
+     kv_swa = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams, type_k, type_v,
+-            v_trans, offload, unified, size_swa, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, size_swa, n_seq_max,
+             hparams.n_swa, hparams.swa_type, mem_other_swa, filter_swa, reuse, share);
+ }
+ 
+diff --git a/src/llama-kv-cache-iswa.h b/src/llama-kv-cache-iswa.h
+index 65aba2af7..2a51c5abf 100644
+--- a/src/llama-kv-cache-iswa.h
++++ b/src/llama-kv-cache-iswa.h
+@@ -20,6 +20,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   swa_full,
+                          bool   unified,
+                      uint32_t   kv_size,
+@@ -38,6 +39,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   swa_full,
+                          bool   unified,
+                      uint32_t   kv_size,
+diff --git a/src/llama-kv-cache-msa.cpp b/src/llama-kv-cache-msa.cpp
+index 2d6bac0cb..63bff71a4 100644
+--- a/src/llama-kv-cache-msa.cpp
++++ b/src/llama-kv-cache-msa.cpp
+@@ -17,6 +17,7 @@ llama_kv_cache_msa::llama_kv_cache_msa(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                  uint32_t   kv_size,
+                  uint32_t   n_seq_max,
+@@ -33,7 +34,7 @@ llama_kv_cache_msa::llama_kv_cache_msa(
+ 
+     kv_base = std::make_unique<llama_kv_cache>(
+             model, no_alloc, model.hparams, type_k, type_v,
+-            v_trans, offload, unified, kv_size, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, kv_size, n_seq_max,
+             n_swa, swa_type, nullptr, filter, reuse, nullptr);
+ 
+     // the MSA indexer uses a single key head per layer
+@@ -45,7 +46,7 @@ llama_kv_cache_msa::llama_kv_cache_msa(
+ 
+     kv_idx = std::make_unique<llama_kv_cache>(
+             model, no_alloc, hparams_idx, type_k, type_v,
+-            v_trans, offload, unified, kv_size, n_seq_max,
++            v_trans, offload, lazy_alloc, unified, kv_size, n_seq_max,
+             n_swa, swa_type, nullptr, filter_idx, reuse, nullptr);
+ }
+ 
+diff --git a/src/llama-kv-cache-msa.h b/src/llama-kv-cache-msa.h
+index 81c6827f3..ba390cfd7 100644
+--- a/src/llama-kv-cache-msa.h
++++ b/src/llama-kv-cache-msa.h
+@@ -20,6 +20,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   unified,
+                      uint32_t   kv_size,
+                      uint32_t   n_seq_max,
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index a1ec67e26..94547e17e 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -70,6 +70,7 @@ llama_kv_cache::llama_kv_cache(
+                 ggml_type   type_v,
+                      bool   v_trans,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                  uint32_t   kv_size,
+                  uint32_t   n_seq_max,
+@@ -220,6 +221,10 @@ llama_kv_cache::llama_kv_cache(
+             dev_name = ggml_backend_dev_name(dev);
+         }
+ 
++        if (lazy_alloc && buft == ggml_backend_cpu_buffer_type()) {
++            buft = ggml_backend_cpu_lazy_buffer_type();
++        }
++
+         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
+ 
+         ggml_context * ctx = ctx_for_buft(buft);
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 5aafbebb3..b06c8b289 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -104,6 +104,7 @@ public:
+                     ggml_type   type_v,
+                          bool   v_trans,
+                          bool   offload,
++                         bool   lazy_alloc,
+                          bool   unified,
+                      uint32_t   kv_size,
+                      uint32_t   n_seq_max,
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index da1747649..6722fe831 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -34,6 +34,7 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+@@ -44,7 +45,7 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+         no_alloc,
+         type_k, type_v, v_trans, kv_size, n_swa, swa_type,
+         type_r, type_s, rs_size,
+-        n_seq_max, n_rs_seq, offload, unified,
++        n_seq_max, n_rs_seq, offload, lazy_alloc, unified,
+         filter_attn, filter_recr),
+     hparams_idx(model.hparams),
+     mem_idx(filter_idx == nullptr ? nullptr : [&] {
+@@ -65,7 +66,7 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+ 
+         return new llama_kv_cache(
+-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
++            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, lazy_alloc, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+             nullptr, filter_idx, nullptr, nullptr, "idx_");
+     }()) {}
+diff --git a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
+index 59940dbb8..e09ab8bbe 100644
+--- a/src/llama-memory-hybrid-idx.h
++++ b/src/llama-memory-hybrid-idx.h
+@@ -34,6 +34,7 @@ public:
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+diff --git a/src/llama-memory-hybrid-iswa.cpp b/src/llama-memory-hybrid-iswa.cpp
+index 6d843c76e..ad30b1b40 100644
+--- a/src/llama-memory-hybrid-iswa.cpp
++++ b/src/llama-memory-hybrid-iswa.cpp
+@@ -26,6 +26,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+@@ -38,6 +39,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
+         type_v,
+         v_trans,
+         offload,
++        lazy_alloc,
+         swa_full,
+         unified,
+         kv_size,
+diff --git a/src/llama-memory-hybrid-iswa.h b/src/llama-memory-hybrid-iswa.h
+index 52c885ac9..6045d31f6 100644
+--- a/src/llama-memory-hybrid-iswa.h
++++ b/src/llama-memory-hybrid-iswa.h
+@@ -36,6 +36,7 @@ public:
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn = nullptr,
+diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
+index 7d3b27908..349dd2df7 100644
+--- a/src/llama-memory-hybrid.cpp
++++ b/src/llama-memory-hybrid.cpp
+@@ -26,6 +26,7 @@ llama_memory_hybrid::llama_memory_hybrid(
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+@@ -39,6 +40,7 @@ llama_memory_hybrid::llama_memory_hybrid(
+         type_v,
+         v_trans,
+         offload,
++        lazy_alloc,
+         unified,
+         kv_size,
+         n_seq_max,
+diff --git a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
+index 2b4d1269c..ff263d414 100644
+--- a/src/llama-memory-hybrid.h
++++ b/src/llama-memory-hybrid.h
+@@ -36,6 +36,7 @@ public:
+                  uint32_t   n_seq_max,
+                  uint32_t   n_rs_seq,
+                      bool   offload,
++                     bool   lazy_alloc,
+                      bool   unified,
+                             /* layer filters */
+     const layer_filter_cb & filter_attn = nullptr,
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 72639b155..1b898cd43 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2957,6 +2957,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                         params.type_v,
+                         !cparams.flash_attn,
+                         cparams.offload_kqv,
++                        cparams.kv_lazy_alloc,
+                         cparams.kv_unified,
+                         cparams.n_ctx_seq,
+                         cparams.n_seq_max,
+@@ -2984,6 +2985,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+@@ -3009,6 +3011,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+@@ -3036,6 +3039,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                         params.type_v,
+                         !cparams.flash_attn,
+                         cparams.offload_kqv,
++                        cparams.kv_lazy_alloc,
+                         cparams.kv_unified,
+                         cparams.n_ctx_seq,
+                         cparams.n_seq_max,
+@@ -3084,6 +3088,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                     /* n_seq_max         */ cparams.n_seq_max,
+                     /* n_rs_seq          */ cparams.n_rs_seq,
+                     /* offload           */ cparams.offload_kqv,
++                    /* lazy_alloc        */ cparams.kv_lazy_alloc,
+                     /* unified           */ cparams.kv_unified,
+                     /* filter_attn       */ std::move(filter_attn),
+                     /* filter_recr       */ std::move(filter_recr),
+@@ -3101,6 +3106,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+@@ -3121,6 +3127,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+@@ -3148,6 +3155,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+@@ -3172,6 +3180,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             params.swa_full,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+@@ -3199,6 +3208,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             params.swa_full,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+@@ -3216,6 +3226,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             params.swa_full,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+@@ -3239,6 +3250,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             params.type_v,
+                             !cparams.flash_attn,
+                             cparams.offload_kqv,
++                            cparams.kv_lazy_alloc,
+                             params.swa_full,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+@@ -3349,6 +3361,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             /* n_seq_max         */ cparams.n_seq_max,
+                             /* n_rs_seq          */ cparams.n_rs_seq,
+                             /* offload           */ cparams.offload_kqv,
++                            /* lazy_alloc        */ cparams.kv_lazy_alloc,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+                             /* filter_recr       */ std::move(filter_recr));
+@@ -3369,6 +3382,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             /* n_seq_max         */ cparams.n_seq_max,
+                             /* n_rs_seq          */ cparams.n_rs_seq,
+                             /* offload           */ cparams.offload_kqv,
++                            /* lazy_alloc        */ cparams.kv_lazy_alloc,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+                             /* filter_recr       */ std::move(filter_recr),
+@@ -3389,6 +3403,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             /* n_seq_max         */ cparams.n_seq_max,
+                             /* n_rs_seq          */ cparams.n_rs_seq,
+                             /* offload           */ cparams.offload_kqv,
++                            /* lazy_alloc        */ cparams.kv_lazy_alloc,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+                             /* filter_recr       */ std::move(filter_recr));
+@@ -3441,6 +3456,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                                     params.type_v,
+                                     !cparams.flash_attn,
+                                     cparams.offload_kqv,
++                                    cparams.kv_lazy_alloc,
+                                     params.swa_full,
+                                     cparams.kv_unified,
+                                     cparams.n_ctx_seq,
+@@ -3458,6 +3474,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                                     params.type_v,
+                                     !cparams.flash_attn,
+                                     cparams.offload_kqv,
++                                    cparams.kv_lazy_alloc,
+                                     params.swa_full,
+                                     cparams.kv_unified,
+                                     cparams.n_ctx_seq,
+@@ -3479,6 +3496,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                                 params.type_v,
+                                 !cparams.flash_attn,
+                                 cparams.offload_kqv,
++                                cparams.kv_lazy_alloc,
+                                 cparams.kv_unified,
+                                 cparams.n_ctx_seq,
+                                 cparams.n_seq_max,
+diff --git a/tests/test-backend-tensor.cpp b/tests/test-backend-tensor.cpp
+index 9685bc277..c4fc3b4c0 100644
+--- a/tests/test-backend-tensor.cpp
++++ b/tests/test-backend-tensor.cpp
+@@ -608,6 +608,41 @@ static bool test_mock() {
+         test_mock_grouping();
+ }
+ 
++// clear(0) must make the data read as zero, other values must fill the buffer
++static bool test_cpu_lazy_clear() {
++    ggml_backend_buffer_type_t buft = ggml_backend_cpu_lazy_buffer_type();
++
++    ggml_init_params params = { 4 * ggml_tensor_overhead(), nullptr, true };
++    ggml_context_ptr ctx(ggml_init(params));
++
++    std::vector<ggml_tensor *> tensors;
++    ggml_backend_buffer_ptr buf = alloc_tensors(ctx.get(), buft, { 3000, 70000 }, tensors);
++    if (!buf) {
++        return false;
++    }
++
++    for (uint8_t value : { (uint8_t) 0, (uint8_t) 0x7f }) {
++        for (ggml_tensor * t : tensors) {
++            std::vector<float> data(ggml_nelements(t), 1.0f);
++            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
++        }
++
++        ggml_backend_buffer_clear(buf.get(), value);
++
++        for (ggml_tensor * t : tensors) {
++            std::vector<uint8_t> data(ggml_nbytes(t));
++            ggml_backend_tensor_get(t, data.data(), 0, data.size());
++            for (uint8_t v : data) {
++                if (v != value) {
++                    return false;
++                }
++            }
++        }
++    }
++
++    return true;
++}
++
+ int main() {
+     ggml_backend_load_all();
+ 
+@@ -629,10 +664,13 @@ int main() {
+ 
+     printf("%zu/%zu backends passed\n", n_ok, n_devs);
+ 
++    const bool lazy_ok = test_buft(ggml_backend_cpu_lazy_buffer_type()) && test_cpu_lazy_clear();
++    printf("%s %s\n", ggml_backend_buft_name(ggml_backend_cpu_lazy_buffer_type()), lazy_ok ? "PASSED" : "FAILED");
++
+     // run the unified test set and the dispatch tests on the mock buffer type
+     mock_config_reset(true, true, true, true);
+     const bool mock_ok = test_buft(mock_buft()) && test_mock();
+     printf("MOCK %s\n", mock_ok ? "PASSED" : "FAILED");
+ 
+-    return n_ok == n_devs && mock_ok ? 0 : 1;
++    return n_ok == n_devs && lazy_ok && mock_ok ? 0 : 1;
+ }
+diff --git a/tools/cli/README.md b/tools/cli/README.md
+index 8e9f057f8..520b46663 100644
+--- a/tools/cli/README.md
++++ b/tools/cli/README.md
+@@ -32,6 +32,7 @@
+ | `-ub, --ubatch-size N` | physical maximum batch size (default: 512)<br/>(env: LLAMA_ARG_UBATCH) |
+ | `--keep N` | number of tokens to keep from the initial prompt (default: 0, -1 = all) |
+ | `--swa-full` | use full-size SWA cache (default: false)<br/>[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)<br/>(env: LLAMA_ARG_SWA_FULL) |
++| `--kv-lazy-alloc, --no-kv-lazy-alloc` | reserve the host KV cache and allocate its memory on first use, so RAM use follows the used context instead of -c (Linux only) (default: disabled)<br/>(env: LLAMA_ARG_KV_LAZY_ALLOC) |
+ | `-fa, --flash-attn [on\|off\|auto]` | set Flash Attention use ('on', 'off', or 'auto', default: 'auto')<br/>(env: LLAMA_ARG_FLASH_ATTN) |
+ | `-p, --prompt PROMPT` | prompt to start generation with; for system message, use -sys |
+ | `--perf, --no-perf` | whether to enable internal libllama performance timings (default: false)<br/>(env: LLAMA_ARG_PERF) |
+diff --git a/tools/completion/README.md b/tools/completion/README.md
+index 9b824f968..9bb8006ee 100644
+--- a/tools/completion/README.md
++++ b/tools/completion/README.md
+@@ -115,6 +115,7 @@ llama-completion.exe -m models\gemma-1.1-7b-it.Q4_K_M.gguf --ignore-eos -n -1
+ | `-ub, --ubatch-size N` | physical maximum batch size (default: 512)<br/>(env: LLAMA_ARG_UBATCH) |
+ | `--keep N` | number of tokens to keep from the initial prompt (default: 0, -1 = all) |
+ | `--swa-full` | use full-size SWA cache (default: false)<br/>[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)<br/>(env: LLAMA_ARG_SWA_FULL) |
++| `--kv-lazy-alloc, --no-kv-lazy-alloc` | reserve the host KV cache and allocate its memory on first use, so RAM use follows the used context instead of -c (Linux only) (default: disabled)<br/>(env: LLAMA_ARG_KV_LAZY_ALLOC) |
+ | `-fa, --flash-attn [on\|off\|auto]` | set Flash Attention use ('on', 'off', or 'auto', default: 'auto')<br/>(env: LLAMA_ARG_FLASH_ATTN) |
+ | `-p, --prompt PROMPT` | prompt to start generation with; for system message, use -sys |
+ | `--perf, --no-perf` | whether to enable internal libllama performance timings (default: false)<br/>(env: LLAMA_ARG_PERF) |
+diff --git a/tools/server/README.md b/tools/server/README.md
+index defc09c6b..a39a4dff1 100644
+--- a/tools/server/README.md
++++ b/tools/server/README.md
+@@ -53,6 +53,7 @@ For the full list of features, please refer to [server's changelog](https://gith
+ | `-ub, --ubatch-size N` | physical maximum batch size (default: 512)<br/>(env: LLAMA_ARG_UBATCH) |
+ | `--keep N` | number of tokens to keep from the initial prompt (default: 0, -1 = all) |
+ | `--swa-full` | use full-size SWA cache (default: false)<br/>[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)<br/>(env: LLAMA_ARG_SWA_FULL) |
++| `--kv-lazy-alloc, --no-kv-lazy-alloc` | reserve the host KV cache and allocate its memory on first use, so RAM use follows the used context instead of -c (Linux only) (default: disabled)<br/>(env: LLAMA_ARG_KV_LAZY_ALLOC) |
+ | `-fa, --flash-attn [on\|off\|auto]` | set Flash Attention use ('on', 'off', or 'auto', default: 'auto')<br/>(env: LLAMA_ARG_FLASH_ATTN) |
+ | `--perf, --no-perf` | whether to enable internal libllama performance timings (default: false)<br/>(env: LLAMA_ARG_PERF) |
+ | `-e, --escape, --no-escape` | whether to process escapes sequences (\n, \r, \t, \', \", \\) (default: true) |
