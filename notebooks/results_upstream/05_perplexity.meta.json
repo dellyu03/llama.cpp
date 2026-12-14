@@ -1,0 +1,8 @@
+{
+  "saved_at": "2026-12-15 03:17:49",
+  "model": "/home/yuseunghwan.guest/vattention-contribute/notebooks/models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+  "threads": 4,
+  "seed": 42,
+  "chunks": 40,
+  "ctx": 512
+}

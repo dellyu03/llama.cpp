@@ -1,0 +1,41 @@
+{
+  "model": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+  "threads": 4,
+  "results": [
+    {
+      "case": "english",
+      "ctx": 4096,
+      "tokens": 32,
+      "fa": "on",
+      "status": "PASS"
+    },
+    {
+      "case": "english",
+      "ctx": 4096,
+      "tokens": 32,
+      "fa": "off",
+      "status": "PASS"
+    },
+    {
+      "case": "korean",
+      "ctx": 4096,
+      "tokens": 32,
+      "fa": "on",
+      "status": "PASS"
+    },
+    {
+      "case": "code",
+      "ctx": 4096,
+      "tokens": 32,
+      "fa": "on",
+      "status": "PASS"
+    },
+    {
+      "case": "long",
+      "ctx": 4096,
+      "tokens": 32,
+      "fa": "on",
+      "status": "PASS"
+    }
+  ]
+}

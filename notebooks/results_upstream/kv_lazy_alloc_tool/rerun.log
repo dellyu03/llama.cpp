@@ -1,0 +1,89 @@
+=== 03:14:12 팀원 도구 단위 테스트
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.000s
+
+OK
+rc=0
+=== 03:14:12 팀원 도구 정확성 검사
+english default 4096 32 on 1
+english off 4096 32 on 1
+english on 4096 32 on 1
+{'case': 'english', 'ctx': 4096, 'tokens': 32, 'fa': 'on', 'status': 'PASS'}
+english default 4096 32 off 1
+english off 4096 32 off 1
+english on 4096 32 off 1
+{'case': 'english', 'ctx': 4096, 'tokens': 32, 'fa': 'off', 'status': 'PASS'}
+korean default 4096 32 on 1
+korean off 4096 32 on 1
+korean on 4096 32 on 1
+{'case': 'korean', 'ctx': 4096, 'tokens': 32, 'fa': 'on', 'status': 'PASS'}
+code default 4096 32 on 1
+code off 4096 32 on 1
+code on 4096 32 on 1
+{'case': 'code', 'ctx': 4096, 'tokens': 32, 'fa': 'on', 'status': 'PASS'}
+long default 4096 32 on 1
+long off 4096 32 on 1
+long on 4096 32 on 1
+{'case': 'long', 'ctx': 4096, 'tokens': 32, 'fa': 'on', 'status': 'PASS'}
+rc=0
+=== 03:14:34 팀원 도구 벤치마크 (컨텍스트 2K~32K, 32토큰, 3회)
+english off 2048 32 on 1
+english on 2048 32 on 1
+english on 2048 32 on 2
+english off 2048 32 on 2
+english off 2048 32 on 3
+english on 2048 32 on 3
+{'case': 'english', 'ctx': 2048, 'tokens': 32, 'fa': 'on', 'off_peak_anon_mib': 903.56640625, 'off_tokens_per_s': 110.79, 'off_minor_faults': 11380, 'off_wall_s': 0.5398, 'on_peak_anon_mib': 839.67578125, 'on_tokens_per_s': 108.13, 'on_minor_faults': 10987, 'on_wall_s': 0.5317, 'saved_mib': 63.890625, 'speed_ratio': 0.9759906128711977, 'status': 'PASS'}
+english off 4096 32 on 1
+english on 4096 32 on 1
+english on 4096 32 on 2
+english off 4096 32 on 2
+english off 4096 32 on 3
+english on 4096 32 on 3
+{'case': 'english', 'ctx': 4096, 'tokens': 32, 'fa': 'on', 'off_peak_anon_mib': 966.60546875, 'off_tokens_per_s': 101.96, 'off_minor_faults': 11322, 'off_wall_s': 0.5609, 'on_peak_anon_mib': 839.83203125, 'on_tokens_per_s': 105.4, 'on_minor_faults': 11053, 'on_wall_s': 0.5489, 'saved_mib': 126.7734375, 'speed_ratio': 1.0337387210670852, 'status': 'PASS'}
+english off 8192 32 on 1
+english on 8192 32 on 1
+english on 8192 32 on 2
+english off 8192 32 on 2
+english off 8192 32 on 3
+english on 8192 32 on 3
+{'case': 'english', 'ctx': 8192, 'tokens': 32, 'fa': 'on', 'off_peak_anon_mib': 1097.46484375, 'off_tokens_per_s': 104.81, 'off_minor_faults': 11617, 'off_wall_s': 0.575, 'on_peak_anon_mib': 842.22265625, 'on_tokens_per_s': 100.92, 'on_minor_faults': 11228, 'on_wall_s': 0.5548, 'saved_mib': 255.2421875, 'speed_ratio': 0.9628852208758706, 'status': 'PASS'}
+english off 16384 32 on 1
+english on 16384 32 on 1
+english on 16384 32 on 2
+english off 16384 32 on 2
+english off 16384 32 on 3
+english on 16384 32 on 3
+{'case': 'english', 'ctx': 16384, 'tokens': 32, 'fa': 'on', 'off_peak_anon_mib': 1353.53515625, 'off_tokens_per_s': 86.73, 'off_minor_faults': 11312, 'off_wall_s': 0.6425, 'on_peak_anon_mib': 842.2109375, 'on_tokens_per_s': 109.82, 'on_minor_faults': 10940, 'on_wall_s': 0.5237, 'saved_mib': 511.32421875, 'speed_ratio': 1.2662285253084282, 'status': 'PASS'}
+english off 32768 32 on 1
+english on 32768 32 on 1
+english on 32768 32 on 2
+english off 32768 32 on 2
+english off 32768 32 on 3
+english on 32768 32 on 3
+{'case': 'english', 'ctx': 32768, 'tokens': 32, 'fa': 'on', 'off_peak_anon_mib': 1860.4921875, 'off_tokens_per_s': 109.44, 'off_minor_faults': 25768, 'off_wall_s': 0.5948, 'on_peak_anon_mib': 844.21484375, 'on_tokens_per_s': 108.88, 'on_minor_faults': 11211, 'on_wall_s': 0.5476, 'saved_mib': 1016.27734375, 'speed_ratio': 0.9948830409356725, 'status': 'PASS'}
+rc=0
+=== 03:14:51 REPACK 로그 확인
+=== 03:14:51 노트북 05 (정확성·perplexity, llama-bench 셀은 옵션 미지원으로 실패 예상)
+[NbConvertApp] Converting notebook 05_correctness_speed.ipynb to notebook
+/home/yuseunghwan.guest/.cache/pypoetry/virtualenvs/vattn-lab-eZBs-O9g-py3.14/lib/python3.14/site-packages/nbformat/validator.py:434: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  _validate(nbdict, ref, version, version_minor, relax_add_props)
+[IPKernelApp] WARNING | Kernel is running over TCP without encryption. All communication (including code and outputs) is sent in plain text and is susceptible to eavesdropping. Use IPC transport or launch with kernel manager-provisioned CurveZMQ keys to enable transport encryption.
+[NbConvertApp] Writing 26854 bytes to runs_upstream/05_correctness_speed.ipynb
+rc=0
+=== 03:19:10 보충 실험 S1 (vattn)
+{'variant': 'vattn', 'ctx': 131072, 'target_tokens': 4096, 'prompt_tokens': 3690, 'ok': True, 'killed': False, 'peak_RssAnon_MiB': 1229.7890625, 'peak_VmSize_MiB': 5671.91796875, 'wall_s': 18.629485931014642}
+{'variant': 'vattn', 'ctx': 131072, 'target_tokens': 8192, 'prompt_tokens': 7318, 'ok': True, 'killed': False, 'peak_RssAnon_MiB': 1348.73046875, 'peak_VmSize_MiB': 5673.453125, 'wall_s': 49.945756775006885}
+{'variant': 'vattn', 'ctx': 131072, 'target_tokens': 12288, 'prompt_tokens': 11126, 'ok': True, 'killed': False, 'peak_RssAnon_MiB': 1468.65625, 'peak_VmSize_MiB': 5672.37109375, 'wall_s': 94.264507357002}
+{'variant': 'vattn', 'ctx': 131072, 'target_tokens': 16384, 'prompt_tokens': None, 'ok': False, 'killed': True, 'peak_RssAnon_MiB': 1534.03125, 'peak_VmSize_MiB': 5672.70703125, 'wall_s': 125.38756275898777}
+저장: /home/yuseunghwan.guest/vattention-contribute/notebooks/results_upstream/S1_real_tokens_under_limit_vattn.csv
+rc=0
+=== 03:23:59 노트북 03 (토큰 증가, 약 33분)
+[NbConvertApp] Converting notebook 03_token_growth.ipynb to notebook
+/home/yuseunghwan.guest/.cache/pypoetry/virtualenvs/vattn-lab-eZBs-O9g-py3.14/lib/python3.14/site-packages/nbformat/validator.py:434: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  _validate(nbdict, ref, version, version_minor, relax_add_props)
+[IPKernelApp] WARNING | Kernel is running over TCP without encryption. All communication (including code and outputs) is sent in plain text and is susceptible to eavesdropping. Use IPC transport or launch with kernel manager-provisioned CurveZMQ keys to enable transport encryption.
+[NbConvertApp] Writing 165026 bytes to runs_upstream/03_token_growth.ipynb
+rc=0
+=== 03:52:33 완료
